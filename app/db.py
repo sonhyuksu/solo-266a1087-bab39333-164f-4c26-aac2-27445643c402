@@ -3,6 +3,13 @@
 Every multi-statement operation runs inside an explicit transaction.  Write
 transactions use ``BEGIN IMMEDIATE`` so that quota checks and inserts are
 serialised across threads *and* across processes by SQLite's write lock.
+
+Besides the raw ``refs`` ledger, the schema carries materialised accounting
+state (``block_sharers`` / ``project_usage``) so that a quota check only has to
+touch the blocks named by the manifest being registered, never the whole
+reference set.  ``meta`` records the accounting format version; on startup a
+rebuild happens only when that marker is missing or older, so restarting a
+container against the same volume never rescans the registry.
 """
 
 from __future__ import annotations
@@ -36,6 +43,28 @@ CREATE TABLE IF NOT EXISTS refs (
     PRIMARY KEY (backup_id, digest)
 );
 CREATE INDEX IF NOT EXISTS refs_digest_idx ON refs(digest);
+
+-- Materialised per-block apportionment: one row per (digest, referencing
+-- project).  Rows are rewritten only when a block's sharer set changes, i.e.
+-- on a project's first reference or the removal of its last reference.
+CREATE TABLE IF NOT EXISTS block_sharers (
+    digest      TEXT NOT NULL REFERENCES blocks(digest),
+    project_id  TEXT NOT NULL,
+    share_bytes INTEGER NOT NULL CHECK (share_bytes >= 0),
+    PRIMARY KEY (digest, project_id)
+);
+
+-- Materialised per-project totals; always equal to the sum of that project's
+-- block_sharers rows.  Kept incrementally, never recomputed from refs.
+CREATE TABLE IF NOT EXISTS project_usage (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id),
+    used_bytes INTEGER NOT NULL CHECK (used_bytes >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
